@@ -10,7 +10,32 @@ An Arduino-based smart parking prototype developed as a final project in Embedde
 - PIR motion-based parking spot indication using red and green LEDs.
 - Real-time parking information on a 16×2 I2C LCD.
 - Serial commands for configuration, diagnostics, and manual gate testing.
-- Finite state machines (FSMs), non-blocking scheduling with `millis()`, interrupt-based PIR event capture, atomic operations, hardware abstraction, and watchdog recovery.
+- Finite state machines (FSMs), cooperative scheduling with `millis()`, interrupt-based PIR event capture, atomic operations, hardware abstraction, and watchdog recovery.
+
+## Project Structure
+
+The V6 sketch is organized into four files to separate configuration, shared state, function interfaces, and implementation.
+
+```text
+Smart-Parking/
+├── README.md
+└── Smart_Parking/
+    ├── Smart_Parking.ino
+    ├── Variables.h
+    ├── Functions.h
+    └── Functions.cpp
+```
+
+| File | Responsibility |
+| --- | --- |
+| `Smart_Parking.ino` | System initialization (`setup()`), cooperative task scheduling (`loop()`), periodic diagnostics, and watchdog servicing. |
+| `Variables.h` | Hardware pins, calibration constants, timing parameters, enums, structures, and `extern` declarations of shared variables. |
+| `Functions.h` | Function prototypes for hardware access, state machines, distance filtering, display updates, and serial commands. |
+| `Functions.cpp` | Global variable definitions, hardware objects, ISR, and function implementations. |
+
+Header guards prevent repeated inclusion within a translation unit. Shared mutable variables are declared with `extern` and defined once in `Functions.cpp`. The Arduino build process compiles the sketch and C++ source file and links them into one firmware image.
+
+Keep all four source files in the same sketch folder, whose name must match the main `.ino` file. Do not retain an older complete `.ino` sketch in that folder, since it would introduce duplicate definitions.
 
 ## Hardware
 
@@ -56,19 +81,25 @@ The PIR spot indication is independent of the overall capacity counter.
 
 ## Configuration
 
-The following are reference V6 settings. Adjust them to match the final physical layout and sketch.
+All compile-time configuration is centralized in `Smart_Parking/Variables.h`. The following are the modular V6 reference settings; adjust them to match the final physical layout.
 
 | Parameter | Reference value |
 | --- | --- |
 | Entry detection | 5–10 cm |
 | Exit detection | 11–15 cm |
 | Clear passage | 18 cm or more |
-| Entry servo closed / open | 90° / 0° |
+| Entry servo closed / open | 40° / 0° |
 | Exit servo closed / open | 0° / 90° |
 | Default capacity | 3 vehicles |
-| PIR warm-up | 60 seconds |
+| Distance sampling interval | 65 ms |
+| Entry / exit confirmation | 350 ms and at least 3 samples |
+| Clear confirmation | 300 ms and at least 3 samples |
+| Minimum / maximum gate opening time | 1.5 s / 15 s |
+| Post-close settling time | 400 ms |
+| Watchdog timeout | 4 s |
+| PIR warm-up | 30 seconds |
 | Required LOW interval | 2 seconds |
-| PIR HIGH confirmation | 150 ms |
+| PIR HIGH confirmation | 100 ms |
 | LCD I2C address | `0x27` |
 | Serial baud rate | 115200 |
 
@@ -78,11 +109,11 @@ Keep entry and exit ranges non-overlapping and below `CLEAR_CM`. Calibrate the c
 
 1. Install Arduino IDE and the Arduino AVR Boards package.
 2. Install the `Servo` and compatible `LiquidCrystal_I2C` libraries through Library Manager. `Wire` is included with the Arduino AVR core.
-3. Open the project's `.ino` sketch in Arduino IDE.
+3. Clone or download the repository and open `Smart_Parking/Smart_Parking.ino` in Arduino IDE. Keep the three companion files alongside it.
 4. Select **Tools → Board → Arduino AVR Boards → Arduino Uno** and the correct serial port.
 5. Upload the sketch.
 6. Open Serial Monitor at **115200 baud** with **Newline** selected.
-7. Keep the passage clear and wait for the PIR readiness message before testing spot detection.
+7. Keep the passage clear until `ARMED=1`. For spot detection, wait for `PIR READY: LOW baseline confirmed` (60 seconds of warm-up followed by 2 seconds of continuous LOW).
 
 ## Serial Commands
 
@@ -106,6 +137,7 @@ Some commands require a confirmed clear passage or an idle system. Manual spot c
 
 ## Embedded Systems Concepts
 
+- Modular C++ source and header files, declarations, definitions, and linkage
 - Hardware Abstraction Layer (HAL)
 - Finite State Machines (FSMs)
 - GPIO and direct AVR port manipulation
@@ -116,9 +148,26 @@ Some commands require a confirmed clear passage or an idle system. Manual spot c
 - Watchdog timer and error recovery
 - Fixed-size buffers and memory-conscious programming
 
+## Integration Testing
+
+Use the Serial Monitor to verify the following after compiling and uploading the modular sketch:
+
+| Test | Expected behavior |
+| --- | --- |
+| Clear passage | `ZONE=CLEAR`, then `ARMED=1` |
+| Entry | Stable entry distance opens the entry gate; clearing the passage closes it and increments the count. |
+| Exit | Stable exit distance opens the exit gate; clearing the passage closes it and decrements a nonzero count. |
+| Manual gate test | `TEST_ENTRY`, `TEST_CLOSE`, `TEST_EXIT`, `TEST_CLOSE` operate the respective gates without counting vehicles. Requires a confirmed clear passage. |
+| PIR readiness | `READY=1` after warm-up and a continuous LOW baseline. |
+| Spot indication | First confirmed motion turns the red LED on; after a quiet interval, another confirmed motion turns the green LED on. |
+| LCD | Remaining capacity and gate status are readable. |
+| Fault recovery | Timeout or invalid measurements during a passage mark the count uncertain; verify the count and reconcile using `RECOVER N` when clear. |
+
+These are expected results, not a record of successful tests of the refactored version. The modular version still requires compilation and hardware regression testing.
+
 ## Limitations
 
-This is an educational prototype, not a production parking controller. A single ultrasonic sensor distinguishes entry and exit using calibrated distance ranges rather than independently measuring vehicle direction. A PIR sensor detects changes in thermal infrared radiation, not stationary vehicle presence, and may not reliably detect a room-temperature toy car. Unrelated motion may change the demonstration spot state. Standard hobby servos do not provide physical position feedback to the sketch. The final model requires hardware calibration and integration testing.
+This is an educational prototype, not a production parking controller. A single ultrasonic sensor distinguishes entry and exit using calibrated distance ranges rather than independently measuring vehicle direction. A PIR sensor detects changes in thermal infrared radiation, not stationary vehicle presence, and may not reliably detect a room-temperature toy car. Unrelated motion may change the demonstration spot state. Standard hobby servos do not provide physical position feedback to the sketch. The final model requires hardware calibration and integration testing. Although the main loop avoids `delay()`, `pulseIn()` can block for up to 30 ms and I2C and serial operations can also take time; this is not a hard real-time guarantee. The count and runtime settings are volatile and are lost on reset.
 
 ## Project Context
 
