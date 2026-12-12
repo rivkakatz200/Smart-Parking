@@ -1,82 +1,15 @@
 
-#include <Arduino.h>
-#include <Servo.h>
-#include <Wire.h>
-#include <LiquidCrystal_I2C.h>
-#include <util/atomic.h>
-#include <avr/wdt.h>
-#include <avr/power.h>
-#include <string.h>
+#include "Functions.h"
 
-// ==================== CONFIGURATION ====================
+// ==================== GLOBAL VARIABLES ====================
 
-const uint32_t PIR_WARMUP = 30000UL;
-const uint32_t QUIET_MS = 2000UL;
+Servo entryServo;
+Servo exitServo;
 
-const uint32_t SAMPLE_MS = 65;
-const uint32_t GATE_MIN_MS = 1500;
-const uint32_t GATE_MAX_MS = 15000;
-
-const uint32_t ENTRY_CONFIRM_MS = 350;
-const uint32_t EXIT_CONFIRM_MS = 350;
-const uint32_t CLEAR_CONFIRM_MS = 300;
-const uint32_t SERVO_SETTLE_MS = 400;
-
-const uint32_t PIR_HIGH_CONFIRM_MS = 100;
-
-// Arduino pins
-const uint8_t PIR = 2;
-const uint8_t TRIG = 4;
-const uint8_t ECHO = 5;
-const uint8_t GREEN = 6;
-const uint8_t RED = 7;
-
-const uint8_t ENTRY_PIN = 9;
-const uint8_t EXIT_PIN = 10;
-
-const uint8_t LCD_ADDR = 0x27;
-
-// Servo angles
-const uint8_t ENTRY_CLOSED = 40;
-const uint8_t ENTRY_OPEN_ANGLE = 0;
-
-const uint8_t EXIT_CLOSED = 0;
-const uint8_t EXIT_OPEN_ANGLE = 90;
-
-const int16_t CLEAR_CM = 16;
-
-Servo entryServo, exitServo;
 LiquidCrystal_I2C lcd(LCD_ADDR, 16, 2);
 
-// ==================== STATE MACHINES ====================
-
-enum Zone : uint8_t {
-  UNKNOWN, ENTRY, EXIT, CLEAR, INVALID
-};
-
-enum GateState : uint8_t {
-  IDLE,
-  ENTRY_OPEN,
-  EXIT_OPEN,
-  SENSOR_ERROR,
-  GATE_ERROR,
-  RECOVERY,
-  TEST_MODE
-};
-
-enum SpotState : uint8_t {
-  SPOT_FREE,
-  WAIT_QUIET,
-  WAIT_EXIT
-};
-
-struct Range {
-  int16_t lo, hi;
-};
-
-// Detection distances in centimeters
-Range entryRange = {5, 10};
-Range exitRange = {11, 15};
+Range entryRange = {ENTRY_MIN_CM, ENTRY_MAX_CM};
+Range exitRange = {EXIT_MIN_CM, EXIT_MAX_CM};
 
 GateState gate = IDLE;
 SpotState spot = SPOT_FREE;
@@ -85,11 +18,8 @@ Zone raw = UNKNOWN;
 Zone candidate = UNKNOWN;
 
 uint8_t streak = 0;
-uint8_t capacity = 3;
+uint8_t capacity = DEFAULT_CAPACITY;
 uint8_t occupied = 0;
-
-uint32_t candidateSince = 0;
-uint32_t lastGateClose = 0;
 
 int16_t distanceCm = -1;
 
@@ -110,9 +40,13 @@ bool exitCommand = false;
 uint32_t bootAt = 0;
 uint32_t quietSince = 0;
 uint32_t gateSince = 0;
+
 uint32_t lastSample = 0;
 uint32_t lastLCD = 0;
 uint32_t lastDebug = 0;
+
+uint32_t candidateSince = 0;
+uint32_t lastGateClose = 0;
 uint32_t maxLoopUs = 0;
 
 uint32_t pirHighSince = 0;
@@ -129,19 +63,13 @@ char rx[48];
 uint8_t rxLen = 0;
 bool overflow = false;
 
-// ==================== DECLARATIONS ====================
-
-const __FlashStringHelper* zoneName(Zone z);
-void setSpot(SpotState s);
-Zone classify(int16_t d);
-bool confirmed(Zone z);
-void setGate(GateState s);
-
-// ==================== HARDWARE ABSTRACTION ====================
+// ==================== INTERRUPT ====================
 
 void pirISR() {
   pirRise = true;
 }
+
+// ==================== HARDWARE ABSTRACTION ====================
 
 void halInit() {
   pinMode(PIR, INPUT);
@@ -214,7 +142,7 @@ bool halDistance(int16_t &cm) {
   return true;
 }
 
-// ==================== PIR SENSOR ====================
+// ==================== PIR HARDWARE ====================
 
 void halPIR(bool &rise, bool &high) {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
@@ -237,7 +165,9 @@ void halLCDLine(uint8_t row, const char *s) {
   bool end = false;
 
   for (uint8_t i = 0; i < 16; i++) {
-    if (!end && !s[i]) end = true;
+    if (!end && !s[i]) {
+      end = true;
+    }
 
     lcd.print(end ? ' ' : s[i]);
   }
@@ -363,9 +293,11 @@ void updateSpot(uint32_t now) {
   switch (spot) {
 
     case SPOT_FREE:
+
       if (motion) {
         setSpot(WAIT_QUIET);
       }
+
       break;
 
     case WAIT_QUIET:
@@ -387,9 +319,11 @@ void updateSpot(uint32_t now) {
       break;
 
     case WAIT_EXIT:
+
       if (motion) {
         setSpot(SPOT_FREE);
       }
+
       break;
   }
 }
@@ -399,15 +333,23 @@ void updateSpot(uint32_t now) {
 Zone classify(int16_t d) {
   if (d < 0) return INVALID;
 
-  if (d >= entryRange.lo && d <= entryRange.hi) {
+  if (
+    d >= entryRange.lo &&
+    d <= entryRange.hi
+  ) {
     return ENTRY;
   }
 
-  if (d >= exitRange.lo && d <= exitRange.hi) {
+  if (
+    d >= exitRange.lo &&
+    d <= exitRange.hi
+  ) {
     return EXIT;
   }
 
-  if (d >= CLEAR_CM) return CLEAR;
+  if (d >= CLEAR_CM) {
+    return CLEAR;
+  }
 
   return UNKNOWN;
 }
@@ -438,7 +380,9 @@ void resetFilter() {
 }
 
 void sampleDistance(uint32_t now) {
-  if (now - lastSample < SAMPLE_MS) return;
+  if (now - lastSample < SAMPLE_MS) {
+    return;
+  }
 
   lastSample = now;
 
@@ -557,7 +501,9 @@ void updateGate(uint32_t now) {
     return;
   }
 
-  if (raw == INVALID) return;
+  if (raw == INVALID) {
+    return;
+  }
 
   // Arm only after confirmed clear area
   if (clearConfirmed()) {
@@ -573,7 +519,9 @@ void updateGate(uint32_t now) {
     return;
   }
 
-  if (gate != IDLE || !armed) return;
+  if (gate != IDLE || !armed) {
+    return;
+  }
 
   // Entry detection
   if (confirmed(ENTRY)) {
@@ -614,7 +562,9 @@ void updateGate(uint32_t now) {
 // ==================== LCD UPDATE ====================
 
 void updateLCD(uint32_t now) {
-  if (now - lastLCD < 500) return;
+  if (now - lastLCD < 500) {
+    return;
+  }
 
   lastLCD = now;
 
@@ -626,6 +576,7 @@ void updateLCD(uint32_t now) {
 
     lcdReady = false;
     dirty = true;
+
     return;
   }
 
@@ -637,7 +588,9 @@ void updateLCD(uint32_t now) {
     dirty = true;
   }
 
-  if (!dirty) return;
+  if (!dirty) {
+    return;
+  }
 
   const char *line = "SMART PARKING";
 
@@ -751,37 +704,50 @@ void status() {
 
 void printHelp() {
   Serial.println(F("AVAILABLE COMMANDS:"));
+
   Serial.println(F("STATUS"));
   Serial.println(F("SET_SPACES N"));
   Serial.println(F("SET_ENTRY MIN MAX"));
   Serial.println(F("SET_EXIT MIN MAX"));
+
   Serial.println(F("DEBUG ON"));
   Serial.println(F("DEBUG OFF"));
+
   Serial.println(F("RESET"));
   Serial.println(F("RECOVER N"));
+
   Serial.println(F("SPOT_FREE"));
   Serial.println(F("SPOT_OCCUPIED"));
+
   Serial.println(F("TEST_ENTRY"));
   Serial.println(F("TEST_EXIT"));
   Serial.println(F("TEST_CLOSE"));
 }
 
+// ==================== UTILITY FUNCTIONS ====================
+
 bool number(const char *s, int &v) {
-  if (!s || !*s) return false;
+  if (!s || !*s) {
+    return false;
+  }
 
   unsigned n = 0;
 
   while (*s) {
+
     if (*s < '0' || *s > '9') {
       return false;
     }
 
     n = n * 10 + (*s++ - '0');
 
-    if (n > 400) return false;
+    if (n > 400) {
+      return false;
+    }
   }
 
   v = n;
+
   return true;
 }
 
@@ -804,7 +770,9 @@ void command(char *s) {
   char *a = strtok(NULL, " \t");
   char *b = strtok(NULL, " \t");
 
-  if (!c) return;
+  if (!c) {
+    return;
+  }
 
   if (strtok(NULL, " \t")) {
     Serial.println(F("ERR ARGUMENTS"));
@@ -1000,92 +968,4 @@ void updateUART() {
       }
     }
   }
-}
-
-// ==================== SETUP ====================
-
-void setup() {
-
-  uint8_t resetFlags = MCUSR;
-
-  MCUSR = 0;
-
-  wdt_disable();
-
-  Serial.begin(115200);
-
-  halInit();
-
-  power_adc_disable();
-
-  halGates(false, false);
-  halLED(false);
-
-  bootAt = millis();
-  lastGateClose = bootAt;
-
-  if (resetFlags & _BV(WDRF)) {
-    gate = RECOVERY;
-    countUncertain = true;
-
-    Serial.println(
-      F("WATCHDOG RESET: verify count")
-    );
-  }
-
-  Serial.println(F("================================"));
-  Serial.println(F("SMART PARKING V6"));
-  Serial.println(F("ENTRY PIN: D9"));
-  Serial.println(F("EXIT PIN: D10"));
-  Serial.println(F("ENTRY 5-10 EXIT 11-15 CLEAR 18+"));
-  Serial.println(F("ENTRY: CLOSED 90, OPEN 0"));
-  Serial.println(F("EXIT: CLOSED 0, OPEN 90"));
-  Serial.println(F("PIR WARMUP: 60 SECONDS"));
-  Serial.println(F("================================"));
-
-  printHelp();
-
-  wdt_enable(WDTO_4S);
-}
-
-// ==================== MAIN LOOP ====================
-
-void loop() {
-
-  uint32_t start = micros();
-
-  updateUART();
-
-  updateSpot(millis());
-  sampleDistance(millis());
-  updateGate(millis());
-  updateLCD(millis());
-
-  uint32_t now = millis();
-
-  if (
-    now - bootAt >= PIR_WARMUP &&
-    pirHigh &&
-    !pirWarned &&
-    now - pirHighSince >= 30000UL
-  ) {
-    pirWarned = true;
-
-    Serial.println(
-      F("WARN PIR STUCK HIGH: check OUT, TIME, wiring")
-    );
-  }
-
-  if (debug && now - lastDebug >= 500) {
-    lastDebug = now;
-    status();
-  }
-
-  uint32_t elapsed = micros() - start;
-
-  if (elapsed > maxLoopUs) {
-    maxLoopUs = elapsed;
-  }
-
-  wdt_reset();
 }
